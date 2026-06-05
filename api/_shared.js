@@ -99,20 +99,37 @@ function hasRedisConfig() {
   return Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
 }
 
+function createStorageError(message) {
+  const error = new Error(message);
+  error.status = 500;
+  return error;
+}
+
+function assertStorageConfigured() {
+  if (process.env.VERCEL && !hasRedisConfig()) {
+    throw createStorageError("Vercel 환경변수에 Upstash Redis 정보가 설정되지 않았습니다.");
+  }
+}
+
 async function redisCommand(command) {
-  const response = await fetch(process.env.UPSTASH_REDIS_REST_URL, {
+  const baseUrl = process.env.UPSTASH_REDIS_REST_URL.replace(/\/+$/, "");
+  const response = await fetch(`${baseUrl}/pipeline`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify(command)
+    body: JSON.stringify([command])
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
-    throw new Error(data.error || "Redis 요청을 처리하지 못했습니다.");
+    throw createStorageError(data.error || "Redis 요청을 처리하지 못했습니다.");
   }
-  return data.result;
+  const firstResult = Array.isArray(data) ? data[0] : data;
+  if (firstResult?.error) {
+    throw createStorageError(firstResult.error);
+  }
+  return firstResult?.result;
 }
 
 async function ensureLocalDataFile() {
@@ -125,6 +142,8 @@ async function ensureLocalDataFile() {
 }
 
 async function readEvents() {
+  assertStorageConfigured();
+
   if (hasRedisConfig()) {
     const raw = await redisCommand(["GET", EVENTS_KEY]);
     if (!raw) return [];
@@ -139,6 +158,8 @@ async function readEvents() {
 }
 
 async function writeEvents(events) {
+  assertStorageConfigured();
+
   if (hasRedisConfig()) {
     await redisCommand(["SET", EVENTS_KEY, JSON.stringify(events)]);
     return;
